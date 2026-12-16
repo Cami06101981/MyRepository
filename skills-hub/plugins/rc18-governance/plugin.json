@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "rc18-governance",
+  "version": "1.0.0",
+  "description": "Skills de governança de dados para a Resolução Conjunta 18 (RC18).",
+  "author": { "name": "Time de Governança de Dados" },
+  "license": "Proprietary",
+  "keywords": ["rc18", "governanca", "unity-catalog"],
+  "extensions": {
+    "com.databricks": {
+      "audiencia": "governanca",
+      "grupo_curador": "skills-curadores"
+    }
+  }
+}

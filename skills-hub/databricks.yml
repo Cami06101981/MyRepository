@@ -1,0 +1,59 @@
+# Skills Hub: marketplace governado de skills (Agent Skills / Agent Plugins 1.0) para o Genie Code.
+bundle:
+  name: skills-hub
+
+variables:
+  catalog:
+    default: serverless_stable_u5adyq_catalog
+  schema:
+    default: skills_hub
+  hub_root:
+    description: Pasta raiz do hub no workspace (fora de /Shared, para controlar ACL)
+    default: /Workspace/skills-hub
+  git_url:
+    description: Repositório Git da fonte interna (branch main) e do catálogo aprovado (branch catalogo)
+    default: https://github.com/Cami06101981/MyRepository
+
+sync:
+  paths:
+    - notebooks
+    - schemas
+
+resources:
+  jobs:
+    skills_hub_sync:
+      name: skills-hub-sync
+      description: Sincroniza as fontes (Git folders), valida plugins e skills, e publica só as aprovadas.
+      max_concurrent_runs: 1
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"
+        timezone_id: America/Sao_Paulo
+        pause_status: PAUSED
+      parameters:
+        - { name: catalog, default: "${var.catalog}" }
+        - { name: schema, default: "${var.schema}" }
+        - { name: hub_root, default: "${var.hub_root}" }
+        - { name: fonte_interna_git, default: "${var.git_url}" }
+        - { name: fonte_interna_ref, default: main }
+        - { name: catalogo_git_url, default: "${var.git_url}" }
+        - { name: catalogo_branch, default: catalogo }
+        - { name: secret_scope, default: skills-hub }
+        - { name: secret_key, default: git-token }
+      tasks:
+        - task_key: setup
+          notebook_task: { notebook_path: ./notebooks/00_setup.py }
+        - task_key: sincronizar_e_validar
+          depends_on: [{ task_key: setup }]
+          notebook_task: { notebook_path: ./notebooks/01_sincronizar_e_validar.py }
+        - task_key: publicar_aprovadas
+          depends_on: [{ task_key: sincronizar_e_validar }]
+          notebook_task: { notebook_path: ./notebooks/02_publicar_aprovadas.py }
+        - task_key: publicar_no_git
+          depends_on: [{ task_key: publicar_aprovadas }]
+          notebook_task: { notebook_path: ./notebooks/04_publicar_no_git.py }
+
+targets:
+  u5adyq:
+    default: true
+    workspace:
+      profile: fe-vm-serverless-stable-u5adyq
