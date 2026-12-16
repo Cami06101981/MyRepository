@@ -30,7 +30,6 @@ FQ = f"`{CAT}`.`{SCH}`"
 
 import os, shutil, subprocess, tempfile
 from datetime import datetime, timezone
-from urllib.parse import urlparse
 from databricks.sdk import WorkspaceClient
 
 w = WorkspaceClient()
@@ -47,24 +46,40 @@ def evento(tipo, detalhe):
 
 # COMMAND ----------
 
+import base64
+# Autenticação, em ordem:
+#  1. credencial Git do Databricks (Linked accounts) do usuário/SP que roda o job, via credential helper do serverless;
+#  2. token do secret scope, com o helper desligado.
 try:
-    TOKEN = dbutils.secrets.get(SCOPE, KEY)
+    TOKEN = (dbutils.secrets.get(SCOPE, KEY) or "").strip()  # strip: remove quebra de linha do token colado
 except Exception:
-    TOKEN = None
-if not TOKEN:
-    evento("publicacao_git_ignorada", f"secret {SCOPE}/{KEY} não encontrado")
-    dbutils.notebook.exit(f"sem secret {SCOPE}/{KEY}: publicação no Git ignorada")
+    TOKEN = ""
+AUTH_URL = f"{GIT_URL}.git"
+_AUTH = ("Authorization: Basic " + base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()) if TOKEN else None
+MODO = "databricks"
 
-u = urlparse(GIT_URL)
-AUTH_URL = f"{u.scheme}://x-access-token:{TOKEN}@{u.netloc}{u.path}.git"
+
+def _mask(t):
+    for x in (TOKEN, _AUTH):
+        if x:
+            t = t.replace(x, "***")
+    return t
 
 
 def git(*args, cwd=None, check=True):
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
-    out = (r.stdout + r.stderr).replace(TOKEN, "***")
+    pre = ["-c", "credential.helper=", "-c", f"http.extraHeader={_AUTH}"] if MODO == "secret" else []
+    r = subprocess.run(["git", *pre, *args], cwd=cwd, capture_output=True, text=True)
+    out = _mask(r.stdout + r.stderr)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} falhou: {out}")
     return r.returncode, out
+
+
+def autenticado():
+    rc, _ = git("ls-remote", "--heads", AUTH_URL, check=False)
+    return rc == 0
+
+# Leitura de repo público passa sem credencial; o teste real é o push, feito mais abaixo com fallback.
 
 # COMMAND ----------
 
@@ -104,9 +119,17 @@ _, status = git("status", "--porcelain", cwd=repo)
 if status.strip():
     resumo = f"{len(pub)} skills publicadas"
     git("commit", "--quiet", "-m", f"Catálogo do Skills Hub: {resumo}", "-m", f"Run de {NOW:%Y-%m-%d %H:%M} UTC por {ME}.", cwd=repo)
-    git("push", "--quiet", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=repo)
+    rc, out = git("push", "--quiet", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=repo, check=False)
+    if rc != 0 and _AUTH:
+        print("credencial do Databricks recusada; tentando o token do secret")
+        MODO = "secret"
+        rc, out = git("push", "--quiet", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=repo, check=False)
+    if rc != 0:
+        evento("publicacao_git_falhou", out[-300:])
+        raise RuntimeError(f"push falhou (modo={MODO}): {out}")
+    print(f"push autenticado pelo modo: {MODO}")
     _, sha = git("rev-parse", "HEAD", cwd=repo)
-    evento("publicacao_git", f"branch={BRANCH} commit={sha.strip()[:12]} {resumo}")
+    evento("publicacao_git", f"branch={BRANCH} commit={sha.strip()[:12]} {resumo} auth={MODO}")
     print(f"push feito: {sha.strip()[:12]} ({resumo})")
 else:
     print("catálogo sem mudanças: nada a commitar")
